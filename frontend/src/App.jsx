@@ -254,12 +254,103 @@ function App() {
     setStatusMessage('Camera stopped.');
   };
 
+  // This function handles both captured and uploaded images.
+  const analyzeImage = async (file) => {
+    if (!file || !file.type.startsWith('image/')) {
+      setPermissionError('Please select a valid image file.');
+      return;
+    }
+
+    setIsProcessing(true);
+    setPermissionError('');
+    setStatusMessage(
+      `Sending image to backend for ${currentMode} analysis...`
+    );
+
+    try {
+      const response = await uploadAnalysis(currentMode, file);
+      const resultData = response.data;
+
+      if (!resultData) {
+        throw new Error('The backend returned an empty response.');
+      }
+
+      setLastResult(resultData);
+
+      if (currentMode === 'detect') {
+        const speechText = resultData.objects?.length
+          ? `${resultData.objects.length} object${
+              resultData.objects.length === 1 ? '' : 's'
+            } detected.`
+          : 'No objects detected.';
+
+        if (settings.speechEnabled) {
+          speakText(
+            speechText,
+            settings.speechRate,
+            settings.speechEnabled
+          );
+        }
+      }
+
+      if (currentMode === 'ocr') {
+        if (settings.speechEnabled) {
+          speakText(
+            resultData.text || 'No readable text detected.',
+            settings.speechRate,
+            settings.speechEnabled
+          );
+        }
+      }
+
+      if (currentMode === 'describe') {
+        if (settings.speechEnabled) {
+          speakText(
+            resultData.description || 'No scene description available.',
+            settings.speechRate,
+            settings.speechEnabled
+          );
+        }
+      }
+
+      try {
+        await saveHistory(currentMode, resultData);
+        await loadHistory();
+      } catch (historyError) {
+        console.error('History save failed:', historyError);
+      }
+
+      setStatusMessage('Analysis completed successfully.');
+    } catch (error) {
+      console.error('Analysis request failed:', error);
+
+      let message = 'Analysis request failed.';
+
+      if (error?.response) {
+        const backendDetail = error.response.data?.detail;
+
+        if (backendDetail) {
+          message = `Backend error: ${backendDetail}`;
+        } else {
+          message = `Backend returned HTTP ${error.response.status}.`;
+        }
+      } else if (error?.message) {
+        message = error.message;
+      }
+
+      setPermissionError(message);
+      setStatusMessage('Analysis failed.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Capture an image from the camera.
   const captureFrame = async () => {
     if (!isCameraActive) {
       setPermissionError(
         'Start the camera before capturing a frame.'
       );
-
       return;
     }
 
@@ -269,7 +360,6 @@ function App() {
       setPermissionError(
         'Camera preview is not available.'
       );
-
       return;
     }
 
@@ -277,13 +367,9 @@ function App() {
       setPermissionError(
         'Camera frame is not ready yet. Wait a moment and try again.'
       );
-
       return;
     }
 
-    setIsProcessing(true);
-
-    // Clear any previous error before starting a new analysis.
     setPermissionError('');
     setStatusMessage('Capturing image...');
 
@@ -296,9 +382,7 @@ function App() {
       const context = canvas.getContext('2d');
 
       if (!context) {
-        throw new Error(
-          'Could not create the image canvas.'
-        );
+        throw new Error('Could not create the image canvas.');
       }
 
       context.drawImage(
@@ -335,116 +419,27 @@ function App() {
         }
       );
 
-      setStatusMessage(
-        `Sending image to backend for ${currentMode} analysis...`
-      );
-
-      const response = await uploadAnalysis(
-        currentMode,
-        file
-      );
-
-      const resultData = response.data;
-
-      if (!resultData) {
-        throw new Error(
-          'The backend returned an empty response.'
-        );
-      }
-
-      setLastResult(resultData);
-
-      if (currentMode === 'detect') {
-        const speechText =
-          resultData.objects?.length
-            ? `${resultData.objects.length} object${
-                resultData.objects.length === 1
-                  ? ''
-                  : 's'
-              } detected.`
-            : 'No objects detected.';
-
-        if (settings.speechEnabled) {
-          speakText(
-            speechText,
-            settings.speechRate,
-            settings.speechEnabled
-          );
-        }
-      }
-
-      if (currentMode === 'ocr') {
-        if (settings.speechEnabled) {
-          speakText(
-            resultData.text ||
-              'No readable text detected.',
-            settings.speechRate,
-            settings.speechEnabled
-          );
-        }
-      }
-
-      if (currentMode === 'describe') {
-        if (settings.speechEnabled) {
-          speakText(
-            resultData.description ||
-              'No scene description available.',
-            settings.speechRate,
-            settings.speechEnabled
-          );
-        }
-      }
-
-      try {
-        await saveHistory(
-          currentMode,
-          resultData
-        );
-
-        await loadHistory();
-      } catch (historyError) {
-        console.error(
-          'History save failed:',
-          historyError
-        );
-      }
-
-      setStatusMessage(
-        'Analysis completed successfully.'
-      );
+      await analyzeImage(file);
     } catch (error) {
-      console.error(
-        'Analysis request failed:',
-        error
+      console.error('Capture failed:', error);
+
+      setPermissionError(
+        error?.message || 'Unable to capture image.'
       );
 
-      let message =
-        'Analysis request failed.';
+      setStatusMessage('Capture failed.');
+    }
+  };
 
-      if (error?.response) {
-        const backendDetail =
-          error.response.data?.detail;
-
-        if (backendDetail) {
-          message = `Backend error: ${backendDetail}`;
-        } else {
-          message =
-            `Backend returned HTTP ${error.response.status}.`;
-        }
-      } else if (error?.message) {
-        message = error.message;
-      }
-
-      setPermissionError(message);
-      setStatusMessage('Analysis failed.');
-    } finally {
-      setIsProcessing(false);
+  // Handle an image selected from the device.
+  const handleImageUpload = (file) => {
+    if (file) {
+      analyzeImage(file);
     }
   };
 
   const startVoice = () => {
-    const Recognition =
-      createSpeechRecognition();
+    const Recognition = createSpeechRecognition();
 
     if (!Recognition) {
       setStatusMessage(
@@ -514,9 +509,7 @@ function App() {
           settings.speechEnabled
         );
       } else if (
-        transcript.includes(
-          'start object detection'
-        )
+        transcript.includes('start object detection')
       ) {
         setCurrentMode('detect');
 
@@ -560,8 +553,7 @@ function App() {
     const profile = {
       name,
       method,
-      signedInAt:
-        new Date().toISOString(),
+      signedInAt: new Date().toISOString(),
     };
 
     setUser(profile);
@@ -640,6 +632,7 @@ function App() {
       startCamera,
       stopCamera,
       captureFrame,
+      handleImageUpload,
       isProcessing,
       permissionError,
       currentMode,
@@ -659,16 +652,16 @@ function App() {
       statusMessage,
       searchQuery,
       setSearchQuery,
-      onDeleteHistory:
-        deleteHistoryEntry,
-      onClearHistory:
-        clearAllHistory,
+      onDeleteHistory: deleteHistoryEntry,
+      onClearHistory: clearAllHistory,
       user,
       onLogout: signOut,
     }),
     [
       settings,
       isCameraActive,
+      captureFrame,
+      handleImageUpload,
       isProcessing,
       permissionError,
       currentMode,
@@ -728,12 +721,8 @@ function App() {
             user ? (
               <Settings
                 settings={settings}
-                updateSetting={
-                  updateSetting
-                }
-                onClearHistory={
-                  clearAllHistory
-                }
+                updateSetting={updateSetting}
+                onClearHistory={clearAllHistory}
               />
             ) : (
               <Navigate
